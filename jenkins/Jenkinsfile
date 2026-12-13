@@ -1,0 +1,165 @@
+pipeline {
+    agent any
+
+    parameters {
+        string(name: 'DEPLOYMENT_ID', defaultValue: '', description: 'BridgeOps Deployment UUID')
+        string(name: 'REPOSITORY_URL', defaultValue: 'https://github.com/Mabz07/hybridcloud-platform.git', description: 'Git repository URL')
+        string(name: 'BRANCH', defaultValue: 'main', description: 'Git branch')
+        choice(name: 'DEPLOYMENT_MODE', choices: ['public', 'private', 'hybrid', 'lambda'], description: 'Deployment mode')
+        choice(name: 'DEPLOYMENT_TARGET', choices: ['aws_ec2', 'virtualbox', 'both', 'aws_lambda'], description: 'Target identifier')
+        string(name: 'IMAGE_TAG', defaultValue: 'bridgeops-dev', description: 'Deterministic Docker image tag')
+    }
+
+    environment {
+        BACKEND_CALLBACK_URL = "${env.BACKEND_CALLBACK_URL ?: 'http://localhost:8000'}"
+        JENKINS_CALLBACK_TOKEN = credentials('bridgeops-callback-token')
+    }
+
+    stages {
+        stage('Validate Parameters') {
+            steps {
+                script {
+                    if (!params.DEPLOYMENT_ID?.trim()) {
+                        error("DEPLOYMENT_ID is required")
+                    }
+                    def validPairs = [
+                        public : 'aws_ec2',
+                        private: 'virtualbox',
+                        hybrid : 'both',
+                        lambda : 'aws_lambda'
+                    ]
+                    if (validPairs[params.DEPLOYMENT_MODE] != params.DEPLOYMENT_TARGET) {
+                        error("Invalid mode/target combination: ${params.DEPLOYMENT_MODE} -> ${params.DEPLOYMENT_TARGET}")
+                    }
+                    if (!(params.REPOSITORY_URL ==~ /^https:\/\/github\.com\/Mabz07\/[A-Za-z0-9._-]+(\.git)?$/)) {
+                        error("Repository URL is not on the trusted allowlist")
+                    }
+                }
+            }
+        }
+
+        stage('Checkout') {
+            steps {
+                git branch: params.BRANCH, url: params.REPOSITORY_URL
+            }
+        }
+
+        stage('Run Tests') {
+            steps {
+                sh '''
+                    python3 -m pytest sample-app/tests sample-lambda/test_lambda.py
+                '''
+            }
+        }
+
+        stage('Build Artifact') {
+            steps {
+                script {
+                    if (params.DEPLOYMENT_TARGET == 'aws_lambda') {
+                        sh '''
+                            rm -f lambda_package.zip
+                            cd sample-lambda && zip -r ../lambda_package.zip lambda_function.py
+                        '''
+                    } else {
+                        sh """
+                            docker build -t bridgeops-sample:${params.IMAGE_TAG} ./sample-app
+                            docker save bridgeops-sample:${params.IMAGE_TAG} | gzip > bridgeops-sample.tar.gz
+                        """
+                    }
+                }
+            }
+        }
+
+        stage('Deploy & Health Check') {
+            steps {
+                script {
+                    def results = [:]
+                    def overallOk = true
+
+                    if (params.DEPLOYMENT_TARGET in ['aws_ec2', 'both']) {
+                        try {
+                            sshagent(credentials: ['aws-ec2-ssh-key']) {
+                                sh """
+                                    scp -o StrictHostKeyChecking=no bridgeops-sample.tar.gz ${AWS_EC2_SSH_USER}@${AWS_EC2_HOST}:/tmp/bridgeops-sample.tar.gz
+                                    ssh -o StrictHostKeyChecking=no ${AWS_EC2_SSH_USER}@${AWS_EC2_HOST} '
+                                        docker load < /tmp/bridgeops-sample.tar.gz &&
+                                        docker rm -f bridgeops-app || true &&
+                                        docker run -d --name bridgeops-app --restart unless-stopped -p 8000:8000 -e RELEASE_VERSION=${params.IMAGE_TAG} -e DEPLOY_ENV=public-ec2 bridgeops-sample:${params.IMAGE_TAG} &&
+                                        sleep 2 &&
+                                        curl -fsS http://localhost:8000/health
+                                    '
+                                """
+                            }
+                            results['aws_ec2'] = [status: 'success', url: "http://${env.AWS_EC2_HOST}:8000", image_tag: params.IMAGE_TAG]
+                        } catch (Exception e) {
+                            overallOk = false
+                            results['aws_ec2'] = [status: 'failed', error: e.getMessage()]
+                        }
+                    }
+
+                    if (params.DEPLOYMENT_TARGET in ['virtualbox', 'both']) {
+                        try {
+                            sshagent(credentials: ['private-vm-ssh-key']) {
+                                sh """
+                                    scp -o StrictHostKeyChecking=no bridgeops-sample.tar.gz ${PRIVATE_VM_SSH_USER}@${PRIVATE_VM_HOST}:/tmp/bridgeops-sample.tar.gz
+                                    ssh -o StrictHostKeyChecking=no ${PRIVATE_VM_SSH_USER}@${PRIVATE_VM_HOST} '
+                                        docker load < /tmp/bridgeops-sample.tar.gz &&
+                                        docker rm -f bridgeops-app || true &&
+                                        docker run -d --name bridgeops-app --restart unless-stopped -p 8000:8000 -e RELEASE_VERSION=${params.IMAGE_TAG} -e DEPLOY_ENV=private-vbox bridgeops-sample:${params.IMAGE_TAG} &&
+                                        sleep 2 &&
+                                        curl -fsS http://localhost:8000/health
+                                    '
+                                """
+                            }
+                            results['virtualbox'] = [status: 'success', url: "http://${env.PRIVATE_VM_HOST}:8000", image_tag: params.IMAGE_TAG]
+                        } catch (Exception e) {
+                            overallOk = false
+                            results['virtualbox'] = [status: 'failed', error: e.getMessage()]
+                        }
+                    }
+
+                    if (params.DEPLOYMENT_TARGET == 'aws_lambda') {
+                        try {
+                            sh """
+                                aws lambda update-function-code --region ${AWS_REGION} --function-name ${AWS_LAMBDA_FUNCTION_NAME} --zip-file fileb://lambda_package.zip
+                                aws lambda wait function-updated --region ${AWS_REGION} --function-name ${AWS_LAMBDA_FUNCTION_NAME}
+                            """
+                            results['aws_lambda'] = [
+                                status: 'success',
+                                function_name: env.AWS_LAMBDA_FUNCTION_NAME,
+                                invoke_cmd: "aws lambda invoke --region ${env.AWS_REGION} --function-name ${env.AWS_LAMBDA_FUNCTION_NAME} out.json"
+                            ]
+                        } catch (Exception e) {
+                            overallOk = false
+                            results['aws_lambda'] = [status: 'failed', error: e.getMessage()]
+                        }
+                    }
+
+                    env.TARGET_RESULT_JSON = groovy.json.JsonOutput.toJson(results)
+                    if (!overallOk) {
+                        error("One or more deployment targets failed")
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            sh '''
+                curl -fsS -X POST "${BACKEND_CALLBACK_URL}/api/internal/deployments/${DEPLOYMENT_ID}/events" \
+                  -H "Content-Type: application/json" \
+                  -H "X-Callback-Token: ${JENKINS_CALLBACK_TOKEN}" \
+                  -d "{\\"status\\":\\"success\\",\\"jenkins_build_number\\":${BUILD_NUMBER},\\"jenkins_build_url\\":\\"${BUILD_URL}\\",\\"target_result\\":${TARGET_RESULT_JSON}}"
+            '''
+        }
+        failure {
+            sh '''
+                curl -fsS -X POST "${BACKEND_CALLBACK_URL}/api/internal/deployments/${DEPLOYMENT_ID}/events" \
+                  -H "Content-Type: application/json" \
+                  -H "X-Callback-Token: ${JENKINS_CALLBACK_TOKEN}" \
+                  -d "{\\"status\\":\\"failed\\",\\"jenkins_build_number\\":${BUILD_NUMBER},\\"jenkins_build_url\\":\\"${BUILD_URL}\\",\\"error_message\\":\\"Jenkins pipeline failed; check build console\\"}"
+            '''
+        }
+    }
+}
