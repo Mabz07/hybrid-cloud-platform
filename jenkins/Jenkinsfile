@@ -46,9 +46,7 @@ pipeline {
 
         stage('Run Tests') {
             steps {
-                sh '''
-                    python3 -m pytest sample-app/tests sample-lambda/test_lambda.py
-                '''
+                sh 'PYTHONPATH=sample-app:sample-lambda python3 -m pytest sample-app/tests sample-lambda/test_lambda.py'
             }
         }
 
