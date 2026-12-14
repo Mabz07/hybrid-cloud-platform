@@ -98,18 +98,16 @@ pipeline {
 
                     if (params.DEPLOYMENT_TARGET in ['virtualbox', 'both']) {
                         try {
-                            sshagent(credentials: ['private-vm-ssh-key']) {
-                                sh """
-                                    scp -o StrictHostKeyChecking=no bridgeops-sample.tar.gz ${env.PRIVATE_VM_SSH_USER}@${env.PRIVATE_VM_HOST}:/tmp/bridgeops-sample.tar.gz
-                                    ssh -o StrictHostKeyChecking=no ${env.PRIVATE_VM_SSH_USER}@${env.PRIVATE_VM_HOST} '
-                                        docker load < /tmp/bridgeops-sample.tar.gz &&
-                                        docker rm -f bridgeops-app || true &&
-                                        docker run -d --name bridgeops-app --restart unless-stopped -p 8000:8000 -e RELEASE_VERSION=${params.IMAGE_TAG} -e DEPLOY_ENV=private-vbox bridgeops-sample:${params.IMAGE_TAG} &&
-                                        sleep 2 &&
-                                        curl -fsS http://localhost:8000/health
-                                    '
-                                """
-                            }
+                            sh """
+                                scp -o StrictHostKeyChecking=no bridgeops-sample.tar.gz ${env.PRIVATE_VM_SSH_USER}@${env.PRIVATE_VM_HOST}:/tmp/bridgeops-sample.tar.gz
+                                ssh -o StrictHostKeyChecking=no ${env.PRIVATE_VM_SSH_USER}@${env.PRIVATE_VM_HOST} '
+                                    docker load < /tmp/bridgeops-sample.tar.gz &&
+                                    docker rm -f bridgeops-app || true &&
+                                    docker run -d --name bridgeops-app --restart unless-stopped -p 8000:8000 -e RELEASE_VERSION=${params.IMAGE_TAG} -e DEPLOY_ENV=private-vbox bridgeops-sample:${params.IMAGE_TAG} &&
+                                    sleep 2 &&
+                                    curl -fsS http://localhost:8000/health
+                                '
+                            """
                             results['virtualbox'] = [status: 'success', url: "http://${env.PRIVATE_VM_HOST}:8000", image_tag: params.IMAGE_TAG]
                         } catch (Exception e) {
                             echo "VIRTUALBOX_DEPLOY_ERROR: ${e}"
