@@ -12,12 +12,12 @@ export default function Settings() {
   const rows = config
     ? [
         ["Environment", config.app_env],
-        ["Jenkins CI/CD", config.jenkins_configured ? Configured () : "Missing credentials"],
+        ["Jenkins CI/CD", config.jenkins_configured ? "Configured" : "Missing credentials"],
         ["AWS Region", config.aws_region],
         ["AWS EC2 Target", config.aws_ec2_configured ? "Configured" : "Not configured"],
         ["AWS Security Group", config.aws_security_group_configured ? "Configured" : "Not configured"],
         ["AWS Lambda Function", config.aws_lambda_configured ? "Configured" : "Not configured"],
-        ["VirtualBox Private VM", config.virtualbox_configured ? Configured () : "Not configured"],
+        ["VirtualBox Private VM", config.virtualbox_configured ? "Configured" : "Not configured"],
       ]
     : [];
 
