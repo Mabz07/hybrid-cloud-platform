@@ -3,7 +3,7 @@ pipeline {
 
     parameters {
         string(name: 'DEPLOYMENT_ID', defaultValue: '', description: 'BridgeOps Deployment UUID')
-        string(name: 'REPOSITORY_URL', defaultValue: 'https://github.com/Mabz07/hybridcloud-platform.git', description: 'Git repository URL')
+        string(name: 'REPOSITORY_URL', defaultValue: 'https://github.com/Mabz07/hybrid-cloud-platform.git', description: 'Git repository URL')
         string(name: 'BRANCH', defaultValue: 'main', description: 'Git branch')
         choice(name: 'DEPLOYMENT_MODE', choices: ['public', 'private', 'hybrid', 'lambda'], description: 'Deployment mode')
         choice(name: 'DEPLOYMENT_TARGET', choices: ['aws_ec2', 'virtualbox', 'both', 'aws_lambda'], description: 'Target identifier')
@@ -78,8 +78,8 @@ pipeline {
                         try {
                             sshagent(credentials: ['aws-ec2-ssh-key']) {
                                 sh """
-                                    scp -o StrictHostKeyChecking=no bridgeops-sample.tar.gz ${AWS_EC2_SSH_USER}@${AWS_EC2_HOST}:/tmp/bridgeops-sample.tar.gz
-                                    ssh -o StrictHostKeyChecking=no ${AWS_EC2_SSH_USER}@${AWS_EC2_HOST} '
+                                    scp -o StrictHostKeyChecking=no bridgeops-sample.tar.gz ${env.AWS_EC2_SSH_USER}@${env.AWS_EC2_HOST}:/tmp/bridgeops-sample.tar.gz
+                                    ssh -o StrictHostKeyChecking=no ${env.AWS_EC2_SSH_USER}@${env.AWS_EC2_HOST} '
                                         docker load < /tmp/bridgeops-sample.tar.gz &&
                                         docker rm -f bridgeops-app || true &&
                                         docker run -d --name bridgeops-app --restart unless-stopped -p 8000:8000 -e RELEASE_VERSION=${params.IMAGE_TAG} -e DEPLOY_ENV=public-ec2 bridgeops-sample:${params.IMAGE_TAG} &&
@@ -90,6 +90,7 @@ pipeline {
                             }
                             results['aws_ec2'] = [status: 'success', url: "http://${env.AWS_EC2_HOST}:8000", image_tag: params.IMAGE_TAG]
                         } catch (Exception e) {
+                            echo "AWS_EC2_DEPLOY_ERROR: ${e}"
                             overallOk = false
                             results['aws_ec2'] = [status: 'failed', error: e.getMessage()]
                         }
@@ -99,8 +100,8 @@ pipeline {
                         try {
                             sshagent(credentials: ['private-vm-ssh-key']) {
                                 sh """
-                                    scp -o StrictHostKeyChecking=no bridgeops-sample.tar.gz ${PRIVATE_VM_SSH_USER}@${PRIVATE_VM_HOST}:/tmp/bridgeops-sample.tar.gz
-                                    ssh -o StrictHostKeyChecking=no ${PRIVATE_VM_SSH_USER}@${PRIVATE_VM_HOST} '
+                                    scp -o StrictHostKeyChecking=no bridgeops-sample.tar.gz ${env.PRIVATE_VM_SSH_USER}@${env.PRIVATE_VM_HOST}:/tmp/bridgeops-sample.tar.gz
+                                    ssh -o StrictHostKeyChecking=no ${env.PRIVATE_VM_SSH_USER}@${env.PRIVATE_VM_HOST} '
                                         docker load < /tmp/bridgeops-sample.tar.gz &&
                                         docker rm -f bridgeops-app || true &&
                                         docker run -d --name bridgeops-app --restart unless-stopped -p 8000:8000 -e RELEASE_VERSION=${params.IMAGE_TAG} -e DEPLOY_ENV=private-vbox bridgeops-sample:${params.IMAGE_TAG} &&
@@ -111,6 +112,7 @@ pipeline {
                             }
                             results['virtualbox'] = [status: 'success', url: "http://${env.PRIVATE_VM_HOST}:8000", image_tag: params.IMAGE_TAG]
                         } catch (Exception e) {
+                            echo "VIRTUALBOX_DEPLOY_ERROR: ${e}"
                             overallOk = false
                             results['virtualbox'] = [status: 'failed', error: e.getMessage()]
                         }
@@ -119,8 +121,8 @@ pipeline {
                     if (params.DEPLOYMENT_TARGET == 'aws_lambda') {
                         try {
                             sh """
-                                aws lambda update-function-code --region ${AWS_REGION} --function-name ${AWS_LAMBDA_FUNCTION_NAME} --zip-file fileb://lambda_package.zip
-                                aws lambda wait function-updated --region ${AWS_REGION} --function-name ${AWS_LAMBDA_FUNCTION_NAME}
+                                aws lambda update-function-code --region ${env.AWS_REGION} --function-name ${env.AWS_LAMBDA_FUNCTION_NAME} --zip-file fileb://lambda_package.zip
+                                aws lambda wait function-updated --region ${env.AWS_REGION} --function-name ${env.AWS_LAMBDA_FUNCTION_NAME}
                             """
                             results['aws_lambda'] = [
                                 status: 'success',
@@ -128,6 +130,7 @@ pipeline {
                                 invoke_cmd: "aws lambda invoke --region ${env.AWS_REGION} --function-name ${env.AWS_LAMBDA_FUNCTION_NAME} out.json"
                             ]
                         } catch (Exception e) {
+                            echo "AWS_LAMBDA_DEPLOY_ERROR: ${e}"
                             overallOk = false
                             results['aws_lambda'] = [status: 'failed', error: e.getMessage()]
                         }
