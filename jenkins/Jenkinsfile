@@ -99,8 +99,8 @@ pipeline {
                     if (params.DEPLOYMENT_TARGET in ['virtualbox', 'both']) {
                         try {
                             sh """
-                                scp -o StrictHostKeyChecking=no bridgeops-sample.tar.gz ${env.PRIVATE_VM_SSH_USER}@${env.PRIVATE_VM_HOST}:/tmp/bridgeops-sample.tar.gz
-                                ssh -o StrictHostKeyChecking=no ${env.PRIVATE_VM_SSH_USER}@${env.PRIVATE_VM_HOST} '
+                                cat bridgeops-sample.tar.gz | ssh -o StrictHostKeyChecking=no ${env.PRIVATE_VM_SSH_USER}@${env.PRIVATE_VM_HOST} '
+                                    cat > /tmp/bridgeops-sample.tar.gz &&
                                     docker load < /tmp/bridgeops-sample.tar.gz &&
                                     docker rm -f bridgeops-app || true &&
                                     docker run -d --name bridgeops-app --restart unless-stopped -p 8000:8000 -e RELEASE_VERSION=${params.IMAGE_TAG} -e DEPLOY_ENV=private-vbox bridgeops-sample:${params.IMAGE_TAG} &&
